@@ -26,8 +26,9 @@ import {
   LookupConnection,
   Connection,
   MalloyQueryData,
-  SQLBlock,
-  StructDef,
+  SQLSchemaRequest,
+  SQLSourceDef,
+  TableSourceDef,
   QueryRunStats,
 } from '@malloydata/malloy';
 import {BaseConnection} from '@malloydata/malloy/connection';
@@ -42,7 +43,7 @@ export class CompilerRuntime
 {
   readonly name = 'compiler_runtime';
 
-  private schemas: Record<string, StructDef>;
+  private schemas: Record<string, TableSourceDef>;
 
   private log = debug('malloydata:compiler_runtime');
 
@@ -51,7 +52,7 @@ export class CompilerRuntime
     try {
       this.schemas = JSON.parse(this.request.getSchema())['schemas'] as Record<
         string,
-        StructDef
+        TableSourceDef
       >;
     } catch (ex) {
       this.schemas = {};
@@ -60,18 +61,31 @@ export class CompilerRuntime
     }
   }
   get dialectName(): string {
+    // The unary request carries schemas that each name their dialect.
+    for (const schema of Object.values(this.schemas)) {
+      if (schema.dialect) return schema.dialect;
+    }
     throw new Error('Method not implemented.');
   }
 
-  fetchSchemaForSQLBlock = async (
-    _block: SQLBlock
-  ): Promise<
-    | {structDef: StructDef; error?: undefined}
-    | {error: string; structDef?: undefined}
-  > => {
-    this.log('ERROR: fetchSchemaForSQLBlock() called.');
+  getDigest(): string {
+    return 'compiler_runtime';
+  }
+
+  async fetchTableSchema(
+    tableKey: string,
+    _tablePath: string
+  ): Promise<TableSourceDef | string> {
+    const schema = this.schemas[tableKey];
+    return schema ?? `Requested table (${tableKey}) not found in schema data.`;
+  }
+
+  async fetchSelectSchema(
+    _sqlSource: SQLSchemaRequest
+  ): Promise<SQLSourceDef | string> {
+    this.log('ERROR: fetchSelectSchema() called.');
     throw new Error('Method not implemented.');
-  };
+  }
 
   runSQL = async (
     _sql: string,
@@ -85,21 +99,6 @@ export class CompilerRuntime
 
   canFetchSchemaAndRunStreamSimultaneously = async (): Promise<Boolean> =>
     false;
-
-  async fetchSchemaForTables(tables: Record<string, string>): Promise<{
-    schemas: Record<string, StructDef>;
-    errors: Record<string, string>;
-  }> {
-    this.log('fetchSchemaForTables', JSON.stringify(tables));
-    for (const tableKey in tables) {
-      if (!(tableKey in this.schemas)) {
-        throw new Error(
-          `Requested table (${tableKey}) not found in schema data.`
-        );
-      }
-    }
-    return {schemas: this.schemas, errors: {}};
-  }
 
   lookupConnection = async (
     _connectionName?: string | undefined

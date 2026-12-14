@@ -43,6 +43,8 @@ message CompileRequest {
     REFERENCES = 1;
     TABLE_SCHEMAS = 2;
     SQL_BLOCK_SCHEMAS = 3;
+    // schema holds JSON {"dialects": {<connection name>: <dialect name>}}
+    CONNECTION_DIALECTS = 4;
   }
   CompileRequest.Type type = 1;
   CompileDocument document = 2;
@@ -77,6 +79,8 @@ message CompilerRequest {
     SQL_BLOCK_SCHEMAS = 3;
     COMPLETE = 4;
     ERROR = 5;
+    // connections lists the connection names whose dialect is needed
+    CONNECTION_DIALECTS = 6;
   }
 
   CompilerRequest.Type type = 1;
@@ -86,6 +90,7 @@ message CompilerRequest {
   string connection = 5;
   string prepared_result = 6;
   repeated string problems = 7;
+  repeated string connections = 8;
   string content = 99;
 }
 

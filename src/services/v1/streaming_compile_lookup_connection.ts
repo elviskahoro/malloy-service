@@ -48,6 +48,22 @@ export class StreamingCompileLookupConnection
     return this._connections[connectionName];
   }
 
+  /** Names of connections whose dialect the compiler wanted but lacks. */
+  connectionsMissingDialect(): string[] {
+    return Object.values(this._connections)
+      .filter(c => c.dialectWasRequested && !c.hasDialect())
+      .map(c => c.name);
+  }
+
+  getOrCreateConnection(connectionName: string): StreamingCompileConnection {
+    if (!this._connections[connectionName]) {
+      this._connections[connectionName] = new StreamingCompileConnection(
+        connectionName
+      );
+    }
+    return this._connections[connectionName];
+  }
+
   getConnection(connectionName: string): StreamingCompileConnection {
     this.log('getConnection', connectionName);
     return this._connections[connectionName];

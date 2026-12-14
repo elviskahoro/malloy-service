@@ -22,21 +22,31 @@
  */
 
 import debug from 'debug';
+import {createHash} from 'crypto';
 import {
   Connection,
   MalloyQueryData,
   QueryRunStats,
-  SQLBlock,
-  StructDef,
+  SQLSchemaRequest,
+  SQLSourceDef,
+  TableSourceDef,
 } from '@malloydata/malloy';
 import {BaseConnection} from '@malloydata/malloy/connection';
+
+/** Stable name used to round-trip a SELECT through the client. */
+export function sqlBlockName(selectStr: string): string {
+  return (
+    'sql_' + createHash('sha1').update(selectStr).digest('hex').slice(0, 12)
+  );
+}
 
 export class StreamingCompileConnection
   extends BaseConnection
   implements Connection
 {
-  private table_schema_cache = new Map<string, StructDef>();
-  private sql_block_cache = new Map<string, StructDef>();
+  private table_schema_cache = new Map<string, TableSourceDef>();
+  // Keyed by the SELECT text, since the compiler no longer names SQL blocks.
+  private sql_block_cache = new Map<string, SQLSourceDef>();
 
   private log = debug('malloydata:streamimg_compile_connection');
 
@@ -44,30 +54,52 @@ export class StreamingCompileConnection
     super();
   }
 
-  get dialectName(): string {
-    throw new Error('Method not implemented.');
+  private dialect: string | undefined;
+  /** True once the compiler asked for a dialect we did not have. */
+  dialectWasRequested = false;
+
+  hasDialect(): boolean {
+    return this.dialect !== undefined;
   }
 
-  fetchSchemaForSQLBlock = async (
-    block: SQLBlock
-  ): Promise<
-    | {structDef: StructDef; error?: undefined}
-    | {error: string; structDef?: undefined}
-  > => {
-    const structDef = this.sql_block_cache.get(block.name);
-    if (structDef) {
-      structDef.structSource['sqlBlock'] = block; //TODO: Do you need to access the information from here that you gave me?
-      return {
-        structDef: structDef,
-        error: undefined,
-      };
-    } else {
-      return {
-        structDef: undefined,
-        error: `SQL Block schema missing: [[${block.name}]]{${this.name}}{${block.selectStr}}`,
-      };
+  setDialectName(dialect: string): void {
+    this.dialect = dialect;
+  }
+
+  // The compiler asks for the dialect before it asks for any schema. The
+  // handler turns the request into a CONNECTION_DIALECTS request to the client.
+  get dialectName(): string {
+    if (this.dialect === undefined) {
+      this.dialectWasRequested = true;
+      throw new Error(`No dialect available for {${this.name}}`);
     }
-  };
+    return this.dialect;
+  }
+
+  getDigest(): string {
+    return createHash('md5').update(`streaming:${this.name}`).digest('hex');
+  }
+
+  async fetchTableSchema(
+    tableKey: string,
+    tablePath: string
+  ): Promise<TableSourceDef | string> {
+    const schema = this.table_schema_cache.get(tableKey);
+    if (schema === undefined) {
+      return `No schema data available for {${tableKey}} {${this.name}} {${tablePath}}`;
+    }
+    return schema;
+  }
+
+  async fetchSelectSchema(
+    sqlSource: SQLSchemaRequest
+  ): Promise<SQLSourceDef | string> {
+    const schema = this.sql_block_cache.get(sqlSource.selectStr);
+    if (schema === undefined) {
+      return `SQL Block schema missing: [[${sqlBlockName(sqlSource.selectStr)}]]{${this.name}}{${sqlSource.selectStr}}`;
+    }
+    return schema;
+  }
 
   runSQL = async (
     _sql: string,
@@ -82,33 +114,12 @@ export class StreamingCompileConnection
   canFetchSchemaAndRunStreamSimultaneously = async (): Promise<Boolean> =>
     false;
 
-  async fetchSchemaForTables(tables: Record<string, string>): Promise<{
-    schemas: Record<string, StructDef>;
-    errors: Record<string, string>;
-  }> {
-    const result = {
-      schemas: {} as Record<string, StructDef>,
-      errors: {} as Record<string, string>,
-    };
-    for (const tableKey in tables) {
-      const schema = this.table_schema_cache.get(tableKey);
-      if (schema === undefined) {
-        result.errors[tableKey] =
-          `No schema data available for {${tableKey}} {${this.name}} {${tables[tableKey]}}`;
-      } else {
-        result.schemas[tableKey] = schema;
-      }
-    }
-
-    return result;
-  }
-
-  addTableSchema = (tableKey: string, schema: StructDef): void => {
+  addTableSchema = (tableKey: string, schema: TableSourceDef): void => {
     this.table_schema_cache.set(tableKey, schema);
   };
 
-  addSqlBlockSchema = (name: string, schema: StructDef): void => {
-    this.sql_block_cache.set(name, schema);
+  addSqlBlockSchema = (selectStr: string, schema: SQLSourceDef): void => {
+    this.sql_block_cache.set(selectStr, schema);
   };
 
   async estimateQueryCost(_sqlCommand: string): Promise<QueryRunStats> {

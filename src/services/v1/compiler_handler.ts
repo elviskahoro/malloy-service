@@ -28,7 +28,8 @@ import debug from 'debug';
 import {
   MalloyError,
   Runtime,
-  StructDef,
+  SQLSourceDef,
+  TableSourceDef,
   PreparedResult,
   LogMessage,
   PreparedQuery,
@@ -76,7 +77,7 @@ class CompilerHandler implements ICompilerServer {
     this.log('compileStream Called');
     const urlReader = new StreamingCompileURLReader();
     const lookupConnection = new StreamingCompileLookupConnection();
-    const runtime = new Runtime(urlReader, lookupConnection);
+    const runtime = new Runtime({urlReader, connections: lookupConnection});
     let modelUrl: URL | undefined = undefined;
     let query = '';
     let queryType = 'unknown';
@@ -117,14 +118,24 @@ class CompilerHandler implements ICompilerServer {
           this.log('TABLE SCHEMAS received', Object.keys(rawJson['schemas']));
           for (const [key, schema] of Object.entries(rawJson['schemas']) as [
             string,
-            StructDef,
+            TableSourceDef,
           ][]) {
-            if (schema.structRelationship.type === 'basetable') {
-              const connection = lookupConnection.getConnection(
-                schema.structRelationship.connectionName
+            if (schema.type === 'table') {
+              const connection = lookupConnection.getOrCreateConnection(
+                schema.connection
               );
               connection.addTableSchema(key, schema);
             }
+          }
+          break;
+        }
+        case CompileRequest.Type.CONNECTION_DIALECTS: {
+          const rawJson = JSON.parse(request.getSchema());
+          this.log('CONNECTION DIALECTS received', rawJson['dialects']);
+          for (const [name, dialect] of Object.entries(rawJson['dialects'])) {
+            lookupConnection
+              .getOrCreateConnection(name)
+              .setDialectName(dialect as string);
           }
           break;
         }
@@ -133,13 +144,12 @@ class CompilerHandler implements ICompilerServer {
           // eslint-disable-next-line no-case-declarations
           const sql_blocks = request.getSqlBlockSchemasList();
           for (const sql_block of sql_blocks) {
-            const name = sql_block.getName();
-            const schema = JSON.parse(sql_block.getSchema()) as StructDef;
-            if (schema.structRelationship.type === 'basetable') {
-              const connection = lookupConnection.getConnection(
-                schema.structRelationship.connectionName
+            const schema = JSON.parse(sql_block.getSchema()) as SQLSourceDef;
+            if (schema.type === 'sql_select') {
+              const connection = lookupConnection.getOrCreateConnection(
+                schema.connection
               );
-              connection.addSqlBlockSchema(name, schema);
+              connection.addSqlBlockSchema(sql_block.getSql(), schema);
             }
           }
           break;
@@ -196,7 +206,15 @@ class CompilerHandler implements ICompilerServer {
             throw new Error(`Unhandled query type: ${queryType}`);
         }
       } catch (error) {
-        this.mapErrorToResponse(response, error);
+        // The compiler cannot read a table before it knows the connection's
+        // dialect, and reports the missing dialect only as a missing schema.
+        const missingDialects = lookupConnection.connectionsMissingDialect();
+        if (missingDialects.length > 0) {
+          response.setType(CompilerRequest.Type.CONNECTION_DIALECTS);
+          response.setConnectionsList(missingDialects);
+        } else {
+          this.mapErrorToResponse(response, error);
+        }
       } finally {
         call.write(response);
       }
@@ -231,7 +249,10 @@ class CompilerHandler implements ICompilerServer {
       const modelUrl = new URL(call.request.getDocument()!.getUrl());
       const compilerRuntime = new CompilerRuntime(call.request);
       const compilerURLReader = new CompilerURLReader(call.request);
-      const runtime = new Runtime(compilerURLReader, compilerRuntime);
+      const runtime = new Runtime({
+        urlReader: compilerURLReader,
+        connections: compilerRuntime,
+      });
       runtime
         .loadModel(modelUrl)
         .getModel()
